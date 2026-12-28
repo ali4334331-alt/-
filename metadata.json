@@ -1,0 +1,6 @@
+{
+  "name": "مُصَحّح — منصة تصحيح الواجبات",
+  "description": "منصة عربية لمساعدة المدرسين: يصور الطالب الواجب، فتصححه المنصة تلقائياً وترسل التقرير للمستر لتأكيده ومراجعته عبر رقمه.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

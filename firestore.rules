@@ -1,0 +1,256 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPhone(phone) {
+      return phone is string && phone.size() >= 10 && phone.size() <= 15 && phone.matches('^[0-9]{10,15}$');
+    }
+
+    function isOptionalPhone(phone) {
+      return phone is string && phone.size() <= 15 && phone.matches('^$|^[0-9]{10,15}$');
+    }
+
+    function isOptionalId(id) {
+      return id is string && id.size() <= 128 && id.matches('^$|^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function hasValidQuestions(questions) {
+      return questions is list
+        && questions.size() <= 25
+        && (questions.size() == 0 || questions[0] is map);
+    }
+
+    function isValidScoreFields(data) {
+      return data.score is number && data.score >= 0 && data.score <= 1000
+        && data.maxScore is number && data.maxScore >= 1 && data.maxScore <= 1000
+        && data.score <= data.maxScore
+        && data.percentage is number && data.percentage >= 0 && data.percentage <= 100;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'teacherPhone', 'subject', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'teacherPhone', 'subject', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.role in ['student', 'teacher']
+        && isOptionalPhone(data.teacherPhone)
+        && data.subject is string && data.subject.size() <= 60
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeacherEntry(data) {
+      return data.keys().hasAll(['teacherId', 'ownerUid', 'displayName', 'subject', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['teacherId', 'ownerUid', 'displayName', 'subject', 'createdAt', 'updatedAt'])
+        && isValidPhone(data.teacherId)
+        && isValidId(data.ownerUid)
+        && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 100
+        && data.subject is string && data.subject.size() <= 60
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubmission(data) {
+      return data.keys().hasAll([
+          'id', 'studentUid', 'studentName', 'teacherPhone', 'teacherUid',
+          'subject', 'homeworkTitle', 'score', 'maxScore', 'percentage',
+          'gradeLabel', 'overallFeedback', 'teacherNote', 'status',
+          'questions', 'hasImage', 'notificationStatus', 'notificationMessageId',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'studentUid', 'studentName', 'teacherPhone', 'teacherUid',
+          'subject', 'homeworkTitle', 'score', 'maxScore', 'percentage',
+          'gradeLabel', 'overallFeedback', 'teacherNote', 'status',
+          'questions', 'hasImage', 'notificationStatus', 'notificationMessageId',
+          'createdAt', 'updatedAt', 'verifiedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.studentUid)
+        && data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 100
+        && isValidPhone(data.teacherPhone)
+        && isOptionalId(data.teacherUid)
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 60
+        && data.homeworkTitle is string && data.homeworkTitle.size() >= 1 && data.homeworkTitle.size() <= 120
+        && isValidScoreFields(data)
+        && data.gradeLabel is string && data.gradeLabel.size() >= 1 && data.gradeLabel.size() <= 40
+        && data.overallFeedback is string && data.overallFeedback.size() <= 1500
+        && data.teacherNote is string && data.teacherNote.size() <= 1000
+        && data.status in ['pending_review', 'verified', 'needs_revision']
+        && hasValidQuestions(data.questions)
+        && data.hasImage is bool
+        && data.notificationStatus in ['pending', 'sent', 'not_configured', 'failed']
+        && data.notificationMessageId is string && data.notificationMessageId.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (
+          (data.status == 'pending_review' && !('verifiedAt' in data))
+          || (data.status in ['verified', 'needs_revision'] && 'verifiedAt' in data && data.verifiedAt is timestamp)
+        );
+    }
+
+    // Atomicity guarantee: teacherPhone on /users/{uid} must be backed by /teachers/{phone} owned by the same uid
+    function isClaimedTeacherPhoneValid(data) {
+      return data.role != 'teacher'
+        || data.teacherPhone == ''
+        || (
+          existsAfter(/databases/$(database)/documents/teachers/$(data.teacherPhone))
+          && getAfter(/databases/$(database)/documents/teachers/$(data.teacherPhone)).data.ownerUid == request.auth.uid
+        );
+    }
+
+    function isTeacherPhoneLinkedToUser(phone) {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'teacher'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.teacherPhone == phone;
+    }
+
+    function isMatchingTeacher(data) {
+      return data.teacherUid == request.auth.uid || isTeacherPhoneLinkedToUser(data.teacherPhone);
+    }
+
+    function isValidTeacherLinkOnCreate(data) {
+      return data.teacherUid == ''
+        || (
+          exists(/databases/$(database)/documents/teachers/$(data.teacherPhone))
+          && get(/databases/$(database)/documents/teachers/$(data.teacherPhone)).data.ownerUid == data.teacherUid
+        );
+    }
+
+    // 1. Private User Profiles (strictly isolated PII)
+    match /users/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && request.auth.uid == userId
+        && incoming().uid == request.auth.uid
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isClaimedTeacherPhoneValid(incoming());
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && request.auth.uid == userId
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'teacherPhone', 'subject', 'updatedAt'])
+        && isClaimedTeacherPhoneValid(incoming());
+      allow delete: if false;
+    }
+
+    // 2. Public Teacher Directory (no emails or private PII; lookup by exact phone only)
+    match /teachers/{teacherId} {
+      allow get: if isVerifiedUser() && isValidPhone(teacherId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidPhone(teacherId)
+        && isValidTeacherEntry(incoming())
+        && incoming().teacherId == teacherId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidPhone(teacherId)
+        && isValidTeacherEntry(incoming())
+        && existing().ownerUid == request.auth.uid
+        && incoming().teacherId == existing().teacherId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'subject', 'updatedAt']);
+      allow delete: if isVerifiedUser()
+        && isValidPhone(teacherId)
+        && existing().ownerUid == request.auth.uid;
+    }
+
+    // 3. Homework Submissions
+    match /submissions/{submissionId} {
+      allow get: if isVerifiedUser()
+        && isValidId(submissionId)
+        && (existing().studentUid == request.auth.uid || isMatchingTeacher(existing()));
+
+      allow list: if isVerifiedUser()
+        && (
+          resource.data.studentUid == request.auth.uid
+          || resource.data.teacherUid == request.auth.uid
+          || isTeacherPhoneLinkedToUser(resource.data.teacherPhone)
+        );
+
+      allow create: if isVerifiedUser()
+        && isValidId(submissionId)
+        && isValidSubmission(incoming())
+        && incoming().id == submissionId
+        && incoming().studentUid == request.auth.uid
+        && incoming().status == 'pending_review'
+        && incoming().teacherNote == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isValidTeacherLinkOnCreate(incoming());
+
+      allow update: if isVerifiedUser()
+        && isValidId(submissionId)
+        && isValidSubmission(incoming())
+        && incoming().id == existing().id
+        && incoming().studentUid == existing().studentUid
+        && incoming().teacherPhone == existing().teacherPhone
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status != 'verified'
+        && (
+          // Action 1: Teacher verifies or requests revision
+          (
+            isMatchingTeacher(existing())
+            && incoming().status in ['verified', 'needs_revision']
+            && incoming().verifiedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'score', 'percentage', 'gradeLabel', 'teacherNote', 'verifiedAt', 'updatedAt'
+            ])
+          )
+          // Action 2: Submitting student updates WhatsApp notification delivery status
+          || (
+            existing().studentUid == request.auth.uid
+            && existing().status == 'pending_review'
+            && incoming().status == 'pending_review'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'notificationStatus', 'notificationMessageId', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(submissionId)
+        && existing().studentUid == request.auth.uid
+        && existing().status == 'pending_review';
+    }
+  }
+}
